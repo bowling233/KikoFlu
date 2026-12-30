@@ -1008,6 +1008,18 @@ abstract class S {
   /// **'Customize download file save location'**
   String get downloadPathSubtitle;
 
+  /// No description provided for @maxConcurrentUnlimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlimited'**
+  String get maxConcurrentUnlimited;
+
+  /// No description provided for @selectMaxConcurrentDownloads.
+  ///
+  /// In en, this message translates to:
+  /// **'Files beyond the limit wait in the queue until a slot frees up.'**
+  String get selectMaxConcurrentDownloads;
+
   /// No description provided for @maxConcurrentDownloads.
   ///
   /// In en, this message translates to:

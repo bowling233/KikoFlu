@@ -23,6 +23,9 @@ class DownloadTask extends Equatable {
   final DateTime createdAt;
   final DateTime? completedAt;
   final Map<String, dynamic>? workMetadata; // 作品详情元数据，用于离线预览
+  // 首次响应中的资源校验器，续传时作为 If-Range 发送。
+  final String? etag;
+  final String? lastModified;
 
   const DownloadTask({
     required this.id,
@@ -39,6 +42,8 @@ class DownloadTask extends Equatable {
     required this.createdAt,
     this.completedAt,
     this.workMetadata,
+    this.etag,
+    this.lastModified,
   });
 
   static String createId({
@@ -72,6 +77,8 @@ class DownloadTask extends Equatable {
     DateTime? createdAt,
     DateTime? completedAt,
     Map<String, dynamic>? workMetadata,
+    String? etag,
+    String? lastModified,
   }) {
     return DownloadTask(
       id: id ?? this.id,
@@ -88,6 +95,8 @@ class DownloadTask extends Equatable {
       createdAt: createdAt ?? this.createdAt,
       completedAt: completedAt ?? this.completedAt,
       workMetadata: workMetadata ?? this.workMetadata,
+      etag: etag ?? this.etag,
+      lastModified: lastModified ?? this.lastModified,
     );
   }
 
@@ -106,6 +115,8 @@ class DownloadTask extends Equatable {
       'error': error,
       'createdAt': createdAt.toIso8601String(),
       'completedAt': completedAt?.toIso8601String(),
+      if (etag != null) 'etag': etag,
+      if (lastModified != null) 'lastModified': lastModified,
       // workMetadata 不序列化到 SharedPreferences，会从硬盘的 work_metadata.json 加载
     };
   }
@@ -135,6 +146,8 @@ class DownloadTask extends Equatable {
           : null,
       // workMetadata 不从 SharedPreferences 加载，会在启动时从硬盘同步
       workMetadata: null,
+      etag: json['etag'] as String?,
+      lastModified: json['lastModified'] as String?,
     );
   }
 
@@ -154,5 +167,7 @@ class DownloadTask extends Equatable {
         createdAt,
         completedAt,
         workMetadata,
+        etag,
+        lastModified,
       ];
 }

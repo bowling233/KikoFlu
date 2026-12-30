@@ -172,6 +172,8 @@
   "styleSettingsSubtitle": "Шрифт, цвет, прозрачность и т.д.",
   "downloadPath": "Путь загрузки",
   "downloadPathSubtitle": "Настроить расположение загруженных файлов",
+  "maxConcurrentUnlimited": "Без ограничения",
+  "selectMaxConcurrentDownloads": "Файлы сверх лимита ждут освобождения слота.",
   "maxConcurrentDownloads": "Макс. одновременных загрузок",
   "maxConcurrentDownloadsSubtitle": "Ограничить количество одновременных задач загрузки",
   "cacheManagement": "Управление кешем",

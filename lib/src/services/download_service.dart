@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/download_task.dart';
@@ -12,16 +13,48 @@ import 'storage_service.dart';
 import 'kikoeru_api_service.dart';
 import 'download_path_service.dart';
 import 'download_file_path_service.dart';
+import 'download_foreground_service.dart';
 import 'local_work_metadata_service.dart';
 import 'log_service.dart';
+import 'resumable_download.dart';
 
 final _log = LogService.instance;
+
+String _describeDownloadError(Object error) {
+  if (error is! DioException) return error.toString();
+
+  final details = <String>[];
+  final message = error.message?.trim();
+  if (message != null && message.isNotEmpty) details.add(message);
+  final cause = error.error?.toString().trim();
+  if (cause != null && cause.isNotEmpty && cause != message) details.add(cause);
+  final status = error.response?.statusCode;
+  if (status != null) details.add('HTTP $status');
+  return 'DioException [${error.type.name}]: '
+      '${details.isEmpty ? 'no details available' : details.join(' | ')}';
+}
 
 class DownloadService {
   static DownloadService? _instance;
   static DownloadService get instance => _instance ??= DownloadService._();
 
-  DownloadService._();
+  DownloadService._() {
+    _foreground.onTimeout = () {
+      // Android 15+ 对 dataSync 前台服务有累计时长上限。被系统停止后进程会退回
+      // cached 状态，继续下载只会再次被杀，所以先暂停，等用户回来再继续。
+      unawaited(
+        pauseTasks(
+          _tasks
+              .where(
+                (t) =>
+                    t.status == DownloadStatus.downloading ||
+                    t.status == DownloadStatus.pending,
+              )
+              .map((t) => t.id),
+        ),
+      );
+    };
+  }
 
   final Map<String, CancelToken> _cancelTokens = {};
   final Map<String, Future<void>> _runningDownloads = {};
@@ -34,14 +67,45 @@ class DownloadService {
   final Dio _dio = Dio();
   final LocalWorkMetadataService _localMetadataService =
       const LocalWorkMetadataService();
+  final DownloadForegroundService _foreground = DownloadForegroundService();
 
   // 并发下载控制
-  static const int _maxConcurrentDownloads = 20;
+  /// 并发上限的设置键；0 表示不限制。
+  static const String maxConcurrentDownloadsKey = 'download_max_concurrent';
+
+  /// Conservative mobile default. Users can raise it or choose unlimited in
+  /// Settings when their network and device can sustain more work.
+  static const int defaultMaxConcurrentDownloads = 4;
   int _activeDownloadCount = 0;
   bool _isProcessingQueue = false;
+  bool _foregroundServiceActive = false;
+  Timer? _foregroundNotificationTimer;
+
+  /// 进度落盘的最小间隔。
+  @visibleForTesting
+  static Duration saveInterval = const Duration(seconds: 2);
+
+  int get maxConcurrentDownloads {
+    final value = StorageService.getInt(maxConcurrentDownloadsKey);
+    if (value == null || value < 0) return defaultMaxConcurrentDownloads;
+    return value;
+  }
+
+  /// 设置并发上限（0 表示不限制）；调大后立即补齐等待中的任务。
+  Future<void> setMaxConcurrentDownloads(int value) async {
+    await StorageService.setInt(
+      maxConcurrentDownloadsKey,
+      value < 0 ? 0 : value,
+    );
+    unawaited(_processQueue());
+  }
 
   // 用于延迟保存任务，避免频繁 I/O 操作
   Timer? _saveTimer;
+  // Progress callbacks arrive independently for each active download. Coalesce
+  // their stream notifications so screens do not rebuild the whole task list
+  // for every individual callback.
+  Timer? _tasksStreamTimer;
   bool _needsSave = false;
 
   Stream<List<DownloadTask>> get tasksStream => _tasksController.stream;
@@ -66,7 +130,19 @@ class DownloadService {
     // 恢复未完成的下载任务
     for (final task in _tasks) {
       if (task.status == DownloadStatus.downloading) {
-        _updateTask(task.copyWith(status: DownloadStatus.paused));
+        _updateTask(
+          task.copyWith(
+            status: DownloadStatus.paused,
+            // 进程被杀时进度可能还没落盘，以临时文件的实际长度为准。
+            downloadedBytes: await _partialBytes(task) ?? task.downloadedBytes,
+          ),
+        );
+      } else if (task.status == DownloadStatus.paused ||
+          task.status == DownloadStatus.failed) {
+        final partialBytes = await _partialBytes(task);
+        if (partialBytes != null && partialBytes != task.downloadedBytes) {
+          _updateTask(task.copyWith(downloadedBytes: partialBytes));
+        }
       }
     }
     // 启动时从硬盘完全同步任务（静默执行）
@@ -77,6 +153,9 @@ class DownloadService {
       _log.error('启动时同步失败: $e', tag: 'Download');
       // 同步失败则保持当前状态，等待用户手动刷新
     }
+    // A process can be recreated while task state is still marked as active.
+    // Give the native side one chance to recreate the foreground service.
+    _syncForegroundService();
   }
 
   Future<Directory> _getDownloadDirectory() async {
@@ -189,14 +268,19 @@ class DownloadService {
   static Options downloadOptions(String url, {required String? owner}) {
     final host = Uri.tryParse(StorageService.getString('server_host') ?? '');
     final target = Uri.tryParse(url);
-    final sameSite = host != null && target != null &&
-        host.host.isNotEmpty && target.host == host.host &&
-        host.scheme == target.scheme && host.port == target.port;
+    final sameSite =
+        host != null &&
+        target != null &&
+        host.host.isNotEmpty &&
+        target.host == host.host &&
+        host.scheme == target.scheme &&
+        host.port == target.port;
     final token = target?.queryParameters['token'];
     final signed = token != null && token.isNotEmpty;
     // 旧任务没有站点和账号摘要，只有链接中的登录标识匹配时才能附加 Cookie。
     final sameOwner = owner == null ? signed : owner == currentRequestOwner();
-    final sameToken = !signed || token == StorageService.getString('auth_token');
+    final sameToken =
+        !signed || token == StorageService.getString('auth_token');
     return Options(
       headers: sameSite && sameOwner && sameToken
           ? StorageService.serverCookieHeaders
@@ -227,9 +311,7 @@ class DownloadService {
       }
 
       // 下载图片
-      await _dio.download(
-        coverUrl, coverFile.path, options: options,
-      );
+      await _dio.download(coverUrl, coverFile.path, options: options);
       return coverFile.path;
     } catch (e) {
       _log.error('下载封面图片失败: $e', tag: 'Download');
@@ -569,11 +651,7 @@ class DownloadService {
         }
 
         final task = DownloadTask(
-          id: _taskIdentity(
-            workId: workId,
-            hash: hash,
-            fileName: fileName,
-          ),
+          id: _taskIdentity(workId: workId, hash: hash, fileName: fileName),
           workId: workId,
           workTitle: workTitle,
           fileName: fileName, // 使用包含路径的完整文件名
@@ -602,11 +680,7 @@ class DownloadService {
     }
 
     final task = DownloadTask(
-      id: _taskIdentity(
-        workId: workId,
-        hash: hash,
-        fileName: fileName,
-      ),
+      id: _taskIdentity(workId: workId, hash: hash, fileName: fileName),
       workId: workId,
       workTitle: workTitle,
       fileName: fileName,
@@ -635,7 +709,7 @@ class DownloadService {
     return task;
   }
 
-  /// 处理下载队列：确保活跃下载数不超过上限
+  /// 处理下载队列：确保活跃下载数不超过上限（上限为 0 时不限制）
   Future<void> _processQueue() async {
     if (_isProcessingQueue) return;
     _isProcessingQueue = true;
@@ -644,22 +718,26 @@ class DownloadService {
       final pendingTasks = _tasks
           .where((t) => t.status == DownloadStatus.pending)
           .toList();
+      final limit = maxConcurrentDownloads;
 
       if (pendingTasks.isNotEmpty) {
         _log.debug(
-          '调度下载队列: ${pendingTasks.length} 个等待中, $_activeDownloadCount/$_maxConcurrentDownloads 个进行中',
+          '调度下载队列: ${pendingTasks.length} 个等待中, $_activeDownloadCount/$limit 个进行中',
           tag: 'Download',
         );
       }
 
+      var started = 0;
       for (final task in pendingTasks) {
-        if (_activeDownloadCount >= _maxConcurrentDownloads) break;
+        if (limit > 0 && _activeDownloadCount >= limit) break;
         if (_runningDownloads.containsKey(task.id)) continue;
         _activeDownloadCount++;
+        started++;
         final download = _startDownload(task);
         _runningDownloads[task.id] = download;
         unawaited(_finishDownload(task.id, download));
       }
+      if (started > 0) _syncForegroundService();
     } finally {
       _isProcessingQueue = false;
     }
@@ -688,7 +766,69 @@ class DownloadService {
       }
       _activeDownloadCount--;
       unawaited(_processQueue()); // 完成后继续调度
+      _syncForegroundService();
     }
+  }
+
+  bool get _hasDownloadingTasks =>
+      _tasks.any((t) => t.status == DownloadStatus.downloading);
+
+  /// 下载开始时启动前台服务，全部结束后停止；期间每秒刷新一次通知进度。
+  void _syncForegroundService() {
+    final active = _hasDownloadingTasks;
+    if (active && !_foregroundServiceActive) {
+      _foregroundServiceActive = true;
+      unawaited(_startForegroundService());
+      _foregroundNotificationTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => unawaited(_updateForegroundNotification()),
+      );
+    } else if (!active && _foregroundServiceActive) {
+      _foregroundServiceActive = false;
+      _foregroundNotificationTimer?.cancel();
+      _foregroundNotificationTimer = null;
+      unawaited(_foreground.stop());
+    }
+  }
+
+  Future<void> _startForegroundService() async {
+    if (!_foregroundServiceActive) return;
+    final downloading = _tasks
+        .where((t) => t.status == DownloadStatus.downloading)
+        .toList();
+    var received = 0;
+    var total = 0;
+    for (final task in downloading) {
+      received += task.downloadedBytes;
+      if (task.totalBytes != null && task.totalBytes! > 0) {
+        total += task.totalBytes!;
+      }
+    }
+    await _foreground.start(
+      count: downloading.length,
+      receivedBytes: received,
+      totalBytes: total,
+    );
+  }
+
+  Future<void> _updateForegroundNotification() async {
+    if (!_foregroundServiceActive) return;
+    final downloading = _tasks
+        .where((t) => t.status == DownloadStatus.downloading)
+        .toList();
+    var received = 0;
+    var total = 0;
+    for (final task in downloading) {
+      received += task.downloadedBytes;
+      if (task.totalBytes != null && task.totalBytes! > 0) {
+        total += task.totalBytes!;
+      }
+    }
+    await _foreground.update(
+      count: downloading.length,
+      receivedBytes: received,
+      totalBytes: total,
+    );
   }
 
   Future<void> _waitForRunningDownload(String taskId) async {
@@ -806,19 +946,31 @@ class DownloadService {
       const updateInterval = 500; // 500ms 更新一次
       int? firstReportedTotal; // 记录首次收到的total，用于诊断进度跳变
 
-
       _log.info(
         '开始网络下载: ${task.fileName}, url=${task.downloadUrl}',
         tag: 'Download',
       );
 
-      // 下载到临时文件，完成后再重命名
-      await _dio.download(
-        task.downloadUrl,
-        tempFilePath,
+      // 下载到临时文件，完成后再重命名。失败或取消时保留临时文件，下次从已有
+      // 长度继续（服务端不支持 Range 时会自动从头下载）。
+      await ResumableDownloader(_dio).download(
+        url: task.downloadUrl,
+        tempFile: tempFile,
         options: options,
         cancelToken: cancelToken,
-        onReceiveProgress: (received, total) {
+        etag: task.etag,
+        lastModified: task.lastModified,
+        onProgress: (progress) {
+          final currentTask = _tasks.cast<DownloadTask?>().firstWhere(
+            (candidate) => candidate?.id == task.id,
+            orElse: () => null,
+          );
+          if (currentTask == null ||
+              currentTask.status != DownloadStatus.downloading) {
+            return;
+          }
+
+          final total = progress.totalBytes;
           if (total != -1) {
             // 诊断：检测服务器报告的总大小是否变化（可能导致进度条跳变）
             if (firstReportedTotal == null) {
@@ -838,25 +990,29 @@ class DownloadService {
               );
               firstReportedTotal = total;
             }
-
-            final now = DateTime.now().millisecondsSinceEpoch;
-            // 只在间隔足够时才更新，避免过于频繁的更新
-            if (now - lastUpdateTime > updateInterval || received == total) {
-              lastUpdateTime = now;
-              final currentTask = _tasks.cast<DownloadTask?>().firstWhere(
-                (candidate) => candidate?.id == task.id,
-                orElse: () => null,
-              );
-              if (currentTask?.status == DownloadStatus.downloading) {
-                _updateTask(
-                  currentTask!.copyWith(
-                    downloadedBytes: received,
-                    totalBytes: total,
-                  ),
-                ); // 不立即保存，使用延迟保存
-              }
-            }
           }
+
+          // 校验器首次到达时立即保存，之后的进度更新按间隔节流。
+          final validatorChanged =
+              (progress.etag != null && progress.etag != currentTask.etag) ||
+              (progress.lastModified != null &&
+                  progress.lastModified != currentTask.lastModified);
+          final finished = total != -1 && progress.receivedBytes == total;
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (!validatorChanged &&
+              !finished &&
+              now - lastUpdateTime <= updateInterval) {
+            return;
+          }
+          lastUpdateTime = now;
+          _updateTask(
+            currentTask.copyWith(
+              downloadedBytes: progress.receivedBytes,
+              totalBytes: total == -1 ? null : total,
+              etag: progress.etag,
+              lastModified: progress.lastModified,
+            ),
+          ); // 不立即保存，使用节流保存
         },
       );
 
@@ -906,11 +1062,12 @@ class DownloadService {
         );
         _markTaskFailedIfCurrent(task.id, e);
       } else if (e is DioException) {
+        final description = _describeDownloadError(e);
         _log.error(
-          '网络错误: ${task.fileName}, type=${e.type}, message=${e.message}, url=${task.downloadUrl}',
+          '网络错误: ${task.fileName}, $description, url=${task.downloadUrl}',
           tag: 'Download',
         );
-        _markTaskFailedIfCurrent(task.id, e);
+        _markTaskFailedIfCurrent(task.id, description);
       } else {
         _log.error('下载失败: ${task.fileName}, error=$e', tag: 'Download');
         _markTaskFailedIfCurrent(task.id, e);
@@ -1058,9 +1215,43 @@ class DownloadService {
       return;
     }
 
+    // 未完成的任务不再续传，连同遗留的临时文件一起清理。
+    final tempFile = await _existingTempFile(task);
+    if (tempFile != null && await tempFile.exists()) {
+      await tempFile.delete();
+    }
     _tasks.removeWhere((t) => t.id == taskId);
     await _saveTasks();
     _tasksController.add(List.from(_tasks));
+  }
+
+  /// 未完成任务的临时文件路径（与 [_startDownload] 写入的位置一致）。
+  /// 只解析路径，不创建目录。
+  Future<File?> _existingTempFile(DownloadTask task) async {
+    try {
+      final downloadDir = await _getDownloadDirectory();
+      final workDir = Directory(
+        p.join(downloadDir.path, task.workId.toString()),
+      );
+      return File(
+        '${DownloadFilePathService.localPathForRelativePath(rootPath: workDir.path, relativePath: task.fileName)}.downloading',
+      );
+    } catch (e) {
+      _log.warning('解析临时文件路径失败: ${task.fileName}, $e', tag: 'Download');
+      return null;
+    }
+  }
+
+  /// 未完成任务已在临时文件中的字节数；没有临时文件时为 null。
+  Future<int?> _partialBytes(DownloadTask task) async {
+    try {
+      final tempFile = await _existingTempFile(task);
+      if (tempFile == null || !await tempFile.exists()) return null;
+      return await tempFile.length();
+    } catch (e) {
+      _log.warning('读取临时文件长度失败: ${task.fileName}, $e', tag: 'Download');
+      return null;
+    }
   }
 
   /// 删除单个文件（用于离线详情页）
@@ -1110,9 +1301,14 @@ class DownloadService {
         try {
           final dir = Directory(workDir);
           final contents = await dir.list(followLinks: false).toList();
-          if (contents.every((entry) => entry is File &&
-              {LocalWorkMetadataService.metadataFileName, 'cover.jpg'}
-                  .contains(p.basename(entry.path)))) {
+          if (contents.every(
+            (entry) =>
+                entry is File &&
+                {
+                  LocalWorkMetadataService.metadataFileName,
+                  'cover.jpg',
+                }.contains(p.basename(entry.path)),
+          )) {
             for (final entry in contents) {
               await entry.delete();
             }
@@ -1195,7 +1391,7 @@ class DownloadService {
     final index = _tasks.indexWhere((t) => t.id == updatedTask.id);
     if (index != -1) {
       _tasks[index] = updatedTask;
-      _tasksController.add(List.from(_tasks));
+      _emitTasks(immediate: immediate);
 
       // 对于下载进度更新，使用延迟保存避免频繁 I/O
       if (immediate) {
@@ -1206,11 +1402,27 @@ class DownloadService {
     }
   }
 
-  // 延迟保存，避免频繁的 I/O 操作
+  void _emitTasks({bool immediate = false}) {
+    if (immediate) {
+      _tasksStreamTimer?.cancel();
+      _tasksStreamTimer = null;
+      _tasksController.add(List.from(_tasks));
+      return;
+    }
+    if (_tasksStreamTimer != null) return;
+    _tasksStreamTimer = Timer(const Duration(milliseconds: 200), () {
+      _tasksStreamTimer = null;
+      _tasksController.add(List.from(_tasks));
+    });
+  }
+
+  // 节流保存：首次修改后最多 [saveInterval] 必定落盘一次，期间到来的更新
+  // 不重置计时器。之前的防抖写法在有任务持续下载时永远不会触发保存，
+  // 进程被杀后界面显示的进度就会停留在很久以前的快照上。
   void _scheduleDelayedSave() {
     _needsSave = true;
-    _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(seconds: 2), () {
+    _saveTimer ??= Timer(saveInterval, () {
+      _saveTimer = null;
       if (_needsSave) {
         _saveTasks();
         _needsSave = false;
@@ -1791,10 +2003,12 @@ class DownloadService {
                   downloadedBytes: await entity.length(),
                   createdAt: entity.statSync().modified,
                   completedAt: entity.statSync().modified,
-                  workMetadata: metadata ?? {
-                    LocalWorkMetadataService.localWorkDirNameKey:
-                        p.basename(workDir.path),
-                  },
+                  workMetadata:
+                      metadata ??
+                      {
+                        LocalWorkMetadataService.localWorkDirNameKey: p
+                            .basename(workDir.path),
+                      },
                 );
                 newTasks.add(newTask);
                 _log.info('发现新文件: $fullFileName ($workTitle)', tag: 'Download');
@@ -1863,11 +2077,19 @@ class DownloadService {
   void dispose() {
     _saveTimer?.cancel();
     _saveTimer = null;
+    _tasksStreamTimer?.cancel();
+    _tasksStreamTimer = null;
+    _foregroundNotificationTimer?.cancel();
+    _foregroundNotificationTimer = null;
     _tasksController.close();
     for (final token in _cancelTokens.values) {
       token.cancel();
     }
     _cancelTokens.clear();
+    if (_foregroundServiceActive) {
+      _foregroundServiceActive = false;
+      unawaited(_foreground.stop());
+    }
 
     // 确保最后保存一次
     if (_needsSave) {

@@ -60,6 +60,10 @@ android {
             }
         }
         debug {
+            // Keep development builds installable beside the official app.
+            // The official APK is signed with a key we do not control, so a
+            // debug build using the production application ID cannot update it.
+            applicationIdSuffix = ".dev"
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {

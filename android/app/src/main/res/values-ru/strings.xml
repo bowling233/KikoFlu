@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_notification_channel">Загрузки</string>
+    <string name="download_notification_received">Получено %1$s</string>
+    <plurals name="download_notification_title">
+        <item quantity="one">Загрузка: %d файл</item>
+        <item quantity="few">Загрузка: %d файла</item>
+        <item quantity="many">Загрузка: %d файлов</item>
+        <item quantity="other">Загрузка: %d файла</item>
+    </plurals>
+</resources>

@@ -172,6 +172,8 @@
   "styleSettingsSubtitle": "自定义字体、颜色、透明度等",
   "downloadPath": "下载路径",
   "downloadPathSubtitle": "自定义下载文件保存位置",
+  "maxConcurrentUnlimited": "无限制",
+  "selectMaxConcurrentDownloads": "超出上限的文件会排队等待空位。",
   "maxConcurrentDownloads": "最大同时下载数",
   "maxConcurrentDownloadsSubtitle": "限制同时进行的下载任务数量",
   "cacheManagement": "缓存管理",

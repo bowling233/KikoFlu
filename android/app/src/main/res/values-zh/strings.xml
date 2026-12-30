@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_notification_channel">下载</string>
+    <string name="download_notification_received">已下载 %1$s</string>
+    <plurals name="download_notification_title">
+        <item quantity="other">正在下载 %d 个文件</item>
+    </plurals>
+</resources>

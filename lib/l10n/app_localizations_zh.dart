@@ -484,6 +484,12 @@ class SZh extends S {
   String get downloadPathSubtitle => '自定义下载文件保存位置';
 
   @override
+  String get maxConcurrentUnlimited => '无限制';
+
+  @override
+  String get selectMaxConcurrentDownloads => '超出上限的文件会排队等待空位。';
+
+  @override
   String get maxConcurrentDownloads => '最大同时下载数';
 
   @override
@@ -4189,6 +4195,12 @@ class SZhHant extends SZh {
 
   @override
   String get downloadPathSubtitle => '自訂下載檔案儲存位置';
+
+  @override
+  String get maxConcurrentUnlimited => '無限制';
+
+  @override
+  String get selectMaxConcurrentDownloads => '超出上限的檔案會排隊等待空位。';
 
   @override
   String get maxConcurrentDownloads => '最大同時下載數';

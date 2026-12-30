@@ -14,6 +14,7 @@ import 'privacy_mode_settings_screen.dart';
 import 'floating_lyric_style_screen.dart';
 import 'log_screen.dart';
 import '../providers/locale_provider.dart';
+import '../providers/download_settings_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/update_provider.dart';
 import '../providers/floating_lyric_provider.dart';
@@ -117,7 +118,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final dockExtent = LiquidGlassDockScope.extentOf(context);
     final cards = [
       _buildAccountCard(context),
-      _buildDownloadAndCacheCard(context),
+      _buildDownloadAndCacheCard(context, ref),
       _buildAppearanceAndAboutCard(context),
     ];
 
@@ -366,7 +367,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _buildDownloadAndCacheCard(BuildContext context) {
+  Widget _buildDownloadAndCacheCard(BuildContext context, WidgetRef ref) {
+    final maxConcurrent = ref.watch(
+      downloadSettingsProvider.select((s) => s.maxConcurrentDownloads),
+    );
     return SettingsSectionList(
       children: [
         SettingsNavigationTile(
@@ -382,12 +386,57 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           },
         ),
         SettingsNavigationTile(
+          icon: Icons.cloud_download_outlined,
+          title: S.of(context).maxConcurrentDownloads,
+          subtitle: S.of(context).currentSettingLabel(
+            _maxConcurrentLabel(context, maxConcurrent),
+          ),
+          onTap: () => _showMaxConcurrentDownloadsDialog(context, ref),
+        ),
+        SettingsNavigationTile(
           icon: Icons.storage,
           title: S.of(context).cacheManagement,
           subtitle: S.of(context).currentCache(_cacheSize),
           onTap: _showCacheManagementDialog,
         ),
       ],
+    );
+  }
+
+  /// 可选的并发上限；当前值不在预设里时也会出现在列表中。
+  static const List<int> _maxConcurrentChoices = [0, 1, 2, 3, 4, 5, 10, 20];
+
+  String _maxConcurrentLabel(BuildContext context, int value) {
+    return value == 0 ? S.of(context).maxConcurrentUnlimited : '$value';
+  }
+
+  Future<void> _showMaxConcurrentDownloadsDialog(
+    BuildContext pageContext,
+    WidgetRef ref,
+  ) async {
+    final current = ref.read(downloadSettingsProvider).maxConcurrentDownloads;
+    final choices = {..._maxConcurrentChoices, current}.toList()..sort();
+    await showDialog<void>(
+      context: pageContext,
+      builder: (dialogContext) => CommonOptionDialog<int>(
+        title: S.of(dialogContext).maxConcurrentDownloads,
+        description: S.of(dialogContext).selectMaxConcurrentDownloads,
+        icon: Icons.cloud_download_outlined,
+        value: current,
+        options: [
+          for (final choice in choices)
+            RadioOption(
+              value: choice,
+              title: Text(_maxConcurrentLabel(dialogContext, choice)),
+            ),
+        ],
+        onChanged: (value) async {
+          await ref
+              .read(downloadSettingsProvider.notifier)
+              .setMaxConcurrentDownloads(value);
+          return true;
+        },
+      ),
     );
   }
 

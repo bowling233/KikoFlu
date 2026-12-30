@@ -503,6 +503,13 @@ class SRu extends S {
       'Настроить расположение загруженных файлов';
 
   @override
+  String get maxConcurrentUnlimited => 'Без ограничения';
+
+  @override
+  String get selectMaxConcurrentDownloads =>
+      'Файлы сверх лимита ждут освобождения слота.';
+
+  @override
   String get maxConcurrentDownloads => 'Макс. одновременных загрузок';
 
   @override

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_notification_channel">Downloads</string>
+    <string name="download_notification_progress">%1$s / %2$s (%3$d%%)</string>
+    <string name="download_notification_received">%1$s received</string>
+    <plurals name="download_notification_title">
+        <item quantity="one">Downloading %d file</item>
+        <item quantity="other">Downloading %d files</item>
+    </plurals>
+</resources>

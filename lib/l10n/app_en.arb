@@ -201,6 +201,8 @@
   "styleSettingsSubtitle": "Customize font, color, transparency, etc.",
   "downloadPath": "Download Path",
   "downloadPathSubtitle": "Customize download file save location",
+  "maxConcurrentUnlimited": "Unlimited",
+  "selectMaxConcurrentDownloads": "Files beyond the limit wait in the queue until a slot frees up.",
   "maxConcurrentDownloads": "Max Concurrent Downloads",
   "maxConcurrentDownloadsSubtitle": "Limit simultaneous download tasks",
   "cacheManagement": "Cache Management",

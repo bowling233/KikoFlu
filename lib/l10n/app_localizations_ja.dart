@@ -488,6 +488,12 @@ class SJa extends S {
   String get downloadPathSubtitle => 'ダウンロードファイルの保存先をカスタマイズ';
 
   @override
+  String get maxConcurrentUnlimited => '無制限';
+
+  @override
+  String get selectMaxConcurrentDownloads => '上限を超えたファイルは空きができるまで待機します。';
+
+  @override
   String get maxConcurrentDownloads => '最大同時ダウンロード数';
 
   @override

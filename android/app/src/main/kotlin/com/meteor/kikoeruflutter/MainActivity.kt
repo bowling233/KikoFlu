@@ -36,6 +36,7 @@ class MainActivity : AudioServiceActivity() {
             activity = this,
             messenger = flutterEngine.dartExecutor.binaryMessenger
         )
+        DownloadForegroundServicePlugin.register(flutterEngine, applicationContext)
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

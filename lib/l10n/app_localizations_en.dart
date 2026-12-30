@@ -500,6 +500,13 @@ class SEn extends S {
   String get downloadPathSubtitle => 'Customize download file save location';
 
   @override
+  String get maxConcurrentUnlimited => 'Unlimited';
+
+  @override
+  String get selectMaxConcurrentDownloads =>
+      'Files beyond the limit wait in the queue until a slot frees up.';
+
+  @override
   String get maxConcurrentDownloads => 'Max Concurrent Downloads';
 
   @override
